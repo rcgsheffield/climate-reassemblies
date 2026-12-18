@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Deploy, roll back or inspect releases of the Climate ReAssemblies site.
+#
+# Installed by deploy/provision.sh as /usr/local/bin/climate-reassemblies-deploy
+# and run as the deploy user. Over SSH it is the deploy key's forced command,
+# so the key can do nothing else; the command sent over SSH chooses the action:
+#
+#   deploy SHA   Read a .tar.gz of the site (git archive) from stdin and make it
+#                the current release. Rolls back if the health check fails.
+#   rollback     Make the previous release current.
+#   status       Show the releases and which one is current.
+#
+# Example: git archive --format=tar.gz HEAD | ssh deploy@host "deploy $(git rev-parse HEAD)"
+set -euo pipefail
+umask 022
+
+CONFIG_FILE=/etc/climate-reassemblies/deploy.conf
+# shellcheck source=/dev/null
+source "$CONFIG_FILE"
+: "${APP_ROOT:?not set in $CONFIG_FILE}"
+: "${SERVER_NAME:?not set in $CONFIG_FILE}"
+: "${PHP_FPM_SERVICE:?not set in $CONFIG_FILE}"
+KEEP_RELEASES="${KEEP_RELEASES:-5}"
+
+releases_dir="$APP_ROOT/releases"
+shared_dir="$APP_ROOT/shared"
+current_link="$APP_ROOT/current"
+# Paths written by Kirby, kept in shared/ so they survive deploys
+shared_paths=(content media site/accounts site/cache site/sessions)
+
+log() { echo "[deploy] $*" >&2; }
+die() { log "error: $*"; exit 1; }
+
+current_release() {
+  [[ -L "$current_link" ]] && basename "$(readlink "$current_link")"
+  return 0
+}
+
+activate() {
+  local release="$1"
+  ln -sfn "releases/$release" "$APP_ROOT/.current.tmp"
+  mv -Tf "$APP_ROOT/.current.tmp" "$current_link"
+  # Clear OPcache's file and realpath caches
+  sudo -n /usr/bin/systemctl reload "$PHP_FPM_SERVICE"
+  log "current release: $release"
+}
+
+health_check() {
+  local host="${SERVER_NAME%% *}" status=""
+  for _ in $(seq 10); do
+    # Request the site through nginx on this machine, over HTTPS if it
+    # redirects there. --insecure because only the response matters here.
+    status="$(curl -sSL --insecure -o /dev/null -w '%{http_code}' --max-time 30 \
+      --resolve "$host:80:127.0.0.1" --resolve "$host:443:127.0.0.1" \
+      "http://$host/")" || true
+    [[ "$status" == 200 ]] && return 0
+    sleep 3
+  done
+  log "health check failed: HTTP $status from http://$host/"
+  return 1
+}
+
+prune() {
+  local current release
+  current="$(current_release)"
+  # Release names start with a UTC timestamp, so they sort by age
+  find "$releases_dir" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n' \
+    | sort | head -n "-$KEEP_RELEASES" \
+    | while read -r release; do
+        [[ "$release" == "$current" ]] && continue
+        log "removing old release $release"
+        rm -rf "${releases_dir:?}/$release"
+      done
+  # Leftovers from interrupted deploys
+  find "$releases_dir" -mindepth 1 -maxdepth 1 -type d -name '.incoming-*' -mmin +60 \
+    -exec rm -rf {} +
+}
+
+deploy() {
+  local sha="$1" release incoming previous
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "expected a full commit SHA, got '$sha'"
+  release="$(date -u +%Y%m%d%H%M%S)-${sha:0:12}"
+  incoming="$releases_dir/.incoming-$release"
+
+  mkdir "$incoming"
+  trap 'rm -rf "$incoming"' EXIT
+  tar -xzf - -C "$incoming" --no-same-owner
+  [[ -f "$incoming/index.php" && -f "$incoming/kirby/bootstrap.php" ]] \
+    || die "the archive does not look like the site (no index.php or kirby/)"
+
+  for path in "${shared_paths[@]}"; do
+    rm -rf "${incoming:?}/$path"
+    ln -s "$shared_dir/$path" "$incoming/$path"
+  done
+  ln -sfn "$shared_dir/site/config/.license" "$incoming/site/config/.license"
+  echo "$sha" > "$incoming/.revision"
+
+  mv "$incoming" "$releases_dir/$release"
+  trap - EXIT
+
+  previous="$(current_release)"
+  activate "$release"
+  if ! health_check; then
+    if [[ -n "$previous" && -d "$releases_dir/$previous" ]]; then
+      log "rolling back to $previous"
+      activate "$previous"
+      rm -rf "${releases_dir:?}/$release"
+    fi
+    die "deploy of $sha failed"
+  fi
+  prune
+  log "deployed $sha"
+}
+
+rollback() {
+  local current previous
+  current="$(current_release)"
+  previous="$(find "$releases_dir" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n' \
+    | sort | awk -v cur="$current" '$0 == cur { print prev; exit } { prev = $0 }')"
+  [[ -n "$previous" ]] || die "no release before ${current:-the current one} to roll back to"
+  activate "$previous"
+  health_check || die "the site is not healthy after rolling back to $previous"
+}
+
+status() {
+  local current release
+  current="$(current_release)"
+  find "$releases_dir" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n' | sort \
+    | while read -r release; do
+        if [[ "$release" == "$current" ]]; then echo "* $release"; else echo "  $release"; fi
+      done
+}
+
+# Over SSH the requested command arrives in SSH_ORIGINAL_COMMAND
+read -r -a args <<< "${SSH_ORIGINAL_COMMAND:-$*}"
+action="${args[0]:-}"
+
+exec 9> "$APP_ROOT/.deploy.lock"
+flock -w 600 9 || die "another deploy is still running"
+
+case "$action" in
+  deploy) deploy "${args[1]:-}" ;;
+  rollback) rollback ;;
+  status) status ;;
+  *) die "usage: deploy SHA | rollback | status" ;;
+esac
