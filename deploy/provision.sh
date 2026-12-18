@@ -76,12 +76,15 @@ TLS_KEY_FILE="${env_key:-${TLS_KEY_FILE:-/etc/letsencrypt/live/$PRIMARY_HOST/pri
 export DEBIAN_FRONTEND=noninteractive
 export NEEDRESTART_MODE=a
 
+# Wait for automatic updates that are already running, rather than failing
+apt_get() { apt-get -o DPkg::Lock::Timeout=900 "$@"; }
+
 log "Installing packages"
-apt-get update -q
+apt_get update -q
 if [[ "$UPGRADE_PACKAGES" == yes ]]; then
-  apt-get -yq -o Dpkg::Options::=--force-confold full-upgrade
+  apt_get -yq -o Dpkg::Options::=--force-confold full-upgrade
 fi
-apt-get install -yq --no-install-recommends \
+apt_get install -yq --no-install-recommends \
   nginx \
   "php$PHP_VERSION-fpm" "php$PHP_VERSION-curl" "php$PHP_VERSION-gd" \
   "php$PHP_VERSION-intl" "php$PHP_VERSION-mbstring" "php$PHP_VERSION-xml" \
