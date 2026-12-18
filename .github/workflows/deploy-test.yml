@@ -102,6 +102,9 @@ jobs:
 
       - name: Provision again
         run: |
+          # Enabling the new update schedule starts an upgrade of the whole
+          # runner image: stop it (unattended-upgrade exits cleanly on SIGTERM)
+          sudo systemctl stop apt-daily-upgrade.service apt-daily.service
           sudo env CONFIGURE_FIREWALL=no UPGRADE_PACKAGES=no ./deploy/provision.sh
           curl -sf -o /dev/null --resolve "$SITE:80:127.0.0.1" "http://$SITE/"
 
