@@ -107,9 +107,21 @@ jobs:
 
       - name: Check automatic updates
         run: |
-          apt-config dump | grep -E 'APT::Periodic::Unattended-Upgrade|Automatic-Reboot "|Allowed-Origins::.*-updates'
-          systemctl list-timers apt-daily-upgrade.timer --no-pager
-          sudo unattended-upgrade --dry-run --debug 2>&1 | grep -E 'Allowed origins'
+          config="$(apt-config dump)"
+          # shellcheck disable=SC2016 # apt expands ${distro_id}, not the shell
+          for setting in \
+            'APT::Periodic::Update-Package-Lists "1";' \
+            'APT::Periodic::Unattended-Upgrade "1";' \
+            'Unattended-Upgrade::Allowed-Origins:: "${distro_id}:${distro_codename}-security";' \
+            'Unattended-Upgrade::Allowed-Origins:: "${distro_id}:${distro_codename}-updates";' \
+            'Unattended-Upgrade::Automatic-Reboot "true";' \
+            'Unattended-Upgrade::Automatic-Reboot-Time "04:00";'; do
+            grep -qxF "$setting" <<< "$config" || { echo "missing: $setting"; exit 1; }
+            echo "ok   $setting"
+          done
+          systemctl show apt-daily-upgrade.timer -p TimersCalendar | tee /dev/stderr | grep -q '02:00'
+          systemctl is-enabled apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service
+          grep -q "restart} = 'a'" /etc/needrestart/conf.d/50-climate-reassemblies.conf
 
       - name: Logs
         if: failure()
