@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: PHP ${{ matrix.php }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # The versions Kirby 5 supports. Ubuntu 24.04 ships 8.3.
+        php: ['8.2', '8.3', '8.4', '8.5']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: curl, gd, intl, mbstring, xml, zip
+          coverage: none
+
+      - name: Lint PHP
+        run: |
+          find index.php site -name '*.php' -print0 \
+            | xargs -0 -n1 -P4 php -l > /dev/null
+
+      - name: Start PHP server
+        run: |
+          php -S 127.0.0.1:8000 kirby/router.php > "$RUNNER_TEMP/php-server.log" 2>&1 &
+          for _ in $(seq 30); do
+            curl -s -o /dev/null http://127.0.0.1:8000/ && exit 0
+            sleep 1
+          done
+          echo "Server did not start"; cat "$RUNNER_TEMP/php-server.log"; exit 1
+
+      - name: Smoke test
+        run: bash .github/scripts/smoke-test.sh http://127.0.0.1:8000
+
+      - name: Server log
+        if: always()
+        run: cat "$RUNNER_TEMP/php-server.log"
+
+  shellcheck:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: ShellCheck
+        run: |
+          mapfile -t scripts < <(git ls-files '*.sh')
+          shellcheck "${scripts[@]}"
