@@ -1,0 +1,23 @@
+// Automatic updates for the Climate ReAssemblies server.
+// Installed by deploy/provision.sh into /etc/apt/apt.conf.d/, after Ubuntu's
+// 20auto-upgrades and 50unattended-upgrades, so these settings take precedence.
+
+// Refresh package lists, download and install updates every day
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Download-Upgradeable-Packages "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::AutocleanInterval "7";
+
+// Ubuntu's defaults install security updates only: add the other stable updates
+Unattended-Upgrade::Allowed-Origins {
+    "${distro_id}:${distro_codename}-updates";
+};
+
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+Unattended-Upgrade::Remove-New-Unused-Dependencies "true";
+Unattended-Upgrade::Remove-Unused-Dependencies "true";
+
+// Reboot when an update needs it (a new kernel, for example), at a quiet time
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-WithUsers "true";
+Unattended-Upgrade::Automatic-Reboot-Time "@REBOOT_TIME@";
