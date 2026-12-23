@@ -1,0 +1,11 @@
+# Installed by deploy/provision.sh into /etc/systemd/system/
+[Unit]
+Description=Back up the content of the Climate ReAssemblies site every night
+
+[Timer]
+OnCalendar=*-*-* 01:00
+# Catch up if the server was off at the time
+Persistent=true
+
+[Install]
+WantedBy=timers.target

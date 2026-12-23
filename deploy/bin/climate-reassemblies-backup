@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Back up the files that exist only on the server: content, Panel accounts and
+# the Kirby licence. Thumbnails, cache and sessions are left out: Kirby makes
+# them again.
+#
+# Installed by deploy/provision.sh as /usr/local/bin/climate-reassemblies-backup
+# and run as root every night by climate-reassemblies-backup.timer. Each backup
+# is a complete copy in its own folder, but files that haven't changed are hard
+# links to the previous backup, so they take no extra space.
+#
+# Backups stay on this server. To restore, see deploy/README.md.
+set -euo pipefail
+umask 077
+
+CONFIG_FILE=/etc/climate-reassemblies/deploy.conf
+# shellcheck source=/dev/null
+source "$CONFIG_FILE"
+: "${DATA_DIR:?not set in $CONFIG_FILE}"
+: "${BACKUP_DIR:?not set in $CONFIG_FILE}"
+KEEP_BACKUPS="${KEEP_BACKUPS:-14}"
+
+die() { echo "error: $*" >&2; exit 1; }
+
+# For example, if the data disk isn't mounted
+[[ -f "$DATA_DIR/content/site.txt" ]] || die "no content in $DATA_DIR: not backing up"
+
+install -d -m 700 "$BACKUP_DIR"
+exec 9> "$BACKUP_DIR/.lock"
+flock -n 9 || die "another backup is still running"
+
+backups() {
+  find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -printf '%f\n' | sort
+}
+
+name="$(date -u +%Y%m%d-%H%M%S)"
+previous="$(backups | tail -n 1)"
+incoming="$BACKUP_DIR/.incoming"
+rm -rf "$incoming"
+mkdir "$incoming"
+
+link_dest=()
+[[ -n "$previous" ]] && link_dest=(--link-dest="$BACKUP_DIR/$previous")
+rsync -a --relative "${link_dest[@]}" \
+  "$DATA_DIR/./content" "$DATA_DIR/./site/accounts" "$DATA_DIR/./site/config" "$incoming/"
+mv "$incoming" "$BACKUP_DIR/$name"
+echo "backed up to $BACKUP_DIR/$name"
+
+# Old backups go only after a new one has succeeded
+backups | head -n "-$KEEP_BACKUPS" | while read -r old; do
+  echo "removing old backup $old"
+  rm -rf "${BACKUP_DIR:?}/$old"
+done

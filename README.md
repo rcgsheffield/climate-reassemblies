@@ -56,6 +56,6 @@ A visitor's collection is saved in their browser's `localStorage`. No account or
 
 ## Deployment
 
-The live site runs on Ubuntu 24.04 with nginx and PHP-FPM. Commits to `main` that pass CI are deployed automatically, and the server installs security updates by itself. Content is edited in the live site's Panel and isn't overwritten by deploys. See [deploy/README.md](deploy/README.md) for how this works and how to set up a server.
+The live site runs on Ubuntu 24.04 with nginx and PHP-FPM. Commits to `main` that pass CI are deployed automatically. Content is edited in the live site's Panel and isn't overwritten by deploys. See [deploy/README.md](deploy/README.md) for how this works and how to set up a server.
 
 Kirby requires a [paid license](https://getkirby.com/buy) for public sites. The license file is not committed.

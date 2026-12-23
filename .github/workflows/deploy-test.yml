@@ -39,11 +39,33 @@ jobs:
             | xargs -r -n1 git -C /srv/origin.git update-ref -d
           sudo git config --system --add safe.directory /srv/origin.git
 
+      - name: Mount a data disk
+        run: |
+          truncate -s 3G "$RUNNER_TEMP/data.img"
+          mkfs.ext4 -q "$RUNNER_TEMP/data.img"
+          sudo mkdir /data
+          echo "$RUNNER_TEMP/data.img /data ext4 loop 0 2" | sudo tee -a /etc/fstab
+          sudo systemctl daemon-reload
+          sudo mount /data
+          findmnt /data
+
       - name: Provision
         run: |
-          sudo env SERVER_NAME="$SITE www.$SITE" CONFIGURE_FIREWALL=no UPGRADE_PACKAGES=no \
+          sudo env SERVER_NAME="$SITE www.$SITE" DATA_DIR=/data/site \
             REPO_URL=file:///srv/origin.git \
             ./deploy/provision.sh
+          # By default the operating system is left to whoever manages it
+          test ! -e /etc/apt/apt.conf.d/52climate-reassemblies-upgrades
+          test ! -e /etc/needrestart/conf.d/50-climate-reassemblies.conf
+          # The content is on the "data disk"
+          sudo test -f /data/site/content/site.txt
+          test ! -e /srv/climate-reassemblies/shared
+          # PHP needs the disk: it stops when the disk goes, and brings it back
+          systemctl show php8.3-fpm -p Requires | grep -F data.mount
+          sudo systemctl stop data.mount
+          if systemctl is-active php8.3-fpm; then echo "PHP is running without the disk"; exit 1; fi
+          sudo systemctl start php8.3-fpm
+          findmnt /data
 
       - name: Check what nginx serves
         run: |
@@ -128,12 +150,81 @@ jobs:
           is_live "$fixed"
           git checkout -q "$first"
 
-      - name: Provision again
+      - name: Back up and restore
         run: |
-          # Enabling the new update schedule starts an upgrade of the whole
-          # runner image: stop it (unattended-upgrade exits cleanly on SIGTERM)
-          sudo systemctl stop apt-daily-upgrade.service apt-daily.service
-          sudo env CONFIGURE_FIREWALL=no UPGRADE_PACKAGES=no ./deploy/provision.sh
+          data=/data/site backups=/var/backups/climate-reassemblies
+          backup() { sudo systemctl start climate-reassemblies-backup.service; }
+          names() { sudo find "$backups" -mindepth 1 -maxdepth 1 -name '2*' | sort; }
+          systemctl is-enabled climate-reassemblies-backup.timer
+          test "$(sudo stat -c %a "$backups" 2> /dev/null || echo 700)" = 700
+          backup; first="$(names | tail -n 1)"
+          sudo diff -r "$data/content" "$first/content"
+          sudo test -d "$first/site/accounts"
+          sudo test ! -e "$first/media"
+
+          # A changed file doesn't alter the earlier backup; an unchanged one is shared
+          sleep 1
+          original="$(sudo cat "$data/content/site.txt")"
+          echo changed | sudo tee "$data/content/site.txt" > /dev/null
+          backup; second="$(names | tail -n 1)"
+          test "$(sudo cat "$second/content/site.txt")" = changed
+          test "$(sudo cat "$first/content/site.txt")" = "$original"
+          test "$(sudo stat -c %i "$first/content/logo.svg")" = "$(sudo stat -c %i "$second/content/logo.svg")"
+
+          # Restore as described in deploy/README.md
+          sudo rsync -a --delete "$first/content/" "$data/content/"
+          test "$(sudo cat "$data/content/site.txt")" = "$original"
+          test "$(sudo stat -c %U "$data/content/site.txt")" = climate-reassemblies
+
+          # Only the newest are kept
+          sudo sed -i 's/^KEEP_BACKUPS=.*/KEEP_BACKUPS=2/' /etc/climate-reassemblies/deploy.conf
+          sleep 1; backup
+          test "$(names | wc -l)" -eq 2
+          sudo test ! -e "$first"
+
+          # Without the content (the disk isn't mounted), fail and keep the backups
+          sudo mv "$data/content" "$data/content.away"
+          if backup; then echo "backed up nothing"; exit 1; fi
+          sudo mv "$data/content.away" "$data/content"
+          test "$(names | wc -l)" -eq 2
+
+      - name: Move the data folder
+        run: |
+          sudo systemctl stop php8.3-fpm climate-reassemblies-update.timer
+          sudo rsync -a /data/site/ /data/moved/
+          sudo env DATA_DIR=/data/moved UPGRADE_PACKAGES=no ./deploy/provision.sh
+          sudo systemctl stop climate-reassemblies-update.timer
+          sudo -u deploy climate-reassemblies-update --retry
+          test "$(readlink /srv/climate-reassemblies/current/content)" = /data/moved/content
+          curl -sf -o /dev/null --resolve "$SITE:80:127.0.0.1" "http://$SITE/"
+
+      - name: Change the host name
+        run: |
+          # Stands in for a Let's Encrypt certificate for the first host name
+          cert="/etc/letsencrypt/live/$SITE"
+          sudo mkdir -p "$cert"
+          sudo openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$SITE" \
+            -keyout "$cert/privkey.pem" -out "$cert/fullchain.pem" 2> /dev/null
+          provision() { sudo env UPGRADE_PACKAGES=no "$@" ./deploy/provision.sh; }
+          site=/etc/nginx/sites-available/climate-reassemblies
+          provision
+          grep -F "$cert/fullchain.pem" "$site"
+          curl -skf -o /dev/null --resolve "$SITE:443:127.0.0.1" "https://$SITE/"
+          # The old name's certificate must not be used for the new name
+          provision SERVER_NAME="new.$SITE $SITE"
+          if grep -F "$cert" "$site"; then echo "kept the old certificate"; exit 1; fi
+          grep -F "server_name new.$SITE $SITE;" "$site"
+          curl -sf -o /dev/null --resolve "$SITE:80:127.0.0.1" "http://$SITE/"
+
+      - name: Provision again, managing updates too
+        run: |
+          # Refuses to switch to an empty data folder
+          if sudo env DATA_DIR=/srv/elsewhere ./deploy/provision.sh; then
+            echo "switched to an empty data folder"; exit 1
+          fi
+          sudo env CONFIGURE_UPDATES=yes UPGRADE_PACKAGES=no ./deploy/provision.sh
+          # Settings from earlier runs were kept
+          grep -qxF DATA_DIR=/data/moved /etc/climate-reassemblies/deploy.conf
           curl -sf -o /dev/null --resolve "$SITE:80:127.0.0.1" "http://$SITE/"
 
       - name: Check automatic updates
