@@ -41,9 +41,16 @@ jobs:
 
       - name: Provision
         run: |
-          sudo env SERVER_NAME="$SITE www.$SITE" CONFIGURE_FIREWALL=no UPGRADE_PACKAGES=no \
+          sudo env SERVER_NAME="$SITE www.$SITE" DATA_DIR=/mnt/site-data/site \
             REPO_URL=file:///srv/origin.git \
             ./deploy/provision.sh
+          # By default the operating system is left to whoever manages it
+          test ! -e /etc/apt/apt.conf.d/52climate-reassemblies-upgrades
+          test ! -e /etc/needrestart/conf.d/50-climate-reassemblies.conf
+          # The content is on the "data disk"
+          sudo test -f /mnt/site-data/site/content/site.txt
+          test ! -e /srv/climate-reassemblies/shared
+          systemctl show php8.3-fpm -p RequiresMountsFor | grep -F /mnt/site-data/site
 
       - name: Check what nginx serves
         run: |
@@ -128,12 +135,63 @@ jobs:
           is_live "$fixed"
           git checkout -q "$first"
 
-      - name: Provision again
+      - name: Back up and restore
         run: |
-          # Enabling the new update schedule starts an upgrade of the whole
-          # runner image: stop it (unattended-upgrade exits cleanly on SIGTERM)
-          sudo systemctl stop apt-daily-upgrade.service apt-daily.service
-          sudo env CONFIGURE_FIREWALL=no UPGRADE_PACKAGES=no ./deploy/provision.sh
+          data=/mnt/site-data/site backups=/var/backups/climate-reassemblies
+          backup() { sudo systemctl start climate-reassemblies-backup.service; }
+          names() { sudo find "$backups" -mindepth 1 -maxdepth 1 -name '2*' | sort; }
+          systemctl is-enabled climate-reassemblies-backup.timer
+          test "$(sudo stat -c %a "$backups" 2> /dev/null || echo 700)" = 700
+          backup; first="$(names | tail -n 1)"
+          sudo diff -r "$data/content" "$first/content"
+          sudo test -d "$first/site/accounts"
+          sudo test ! -e "$first/media"
+
+          # A changed file doesn't alter the earlier backup; an unchanged one is shared
+          sleep 1
+          original="$(sudo cat "$data/content/site.txt")"
+          echo changed | sudo tee "$data/content/site.txt" > /dev/null
+          backup; second="$(names | tail -n 1)"
+          test "$(sudo cat "$second/content/site.txt")" = changed
+          test "$(sudo cat "$first/content/site.txt")" = "$original"
+          test "$(sudo stat -c %i "$first/content/logo.svg")" = "$(sudo stat -c %i "$second/content/logo.svg")"
+
+          # Restore as described in deploy/README.md
+          sudo rsync -a --delete "$first/content/" "$data/content/"
+          test "$(sudo cat "$data/content/site.txt")" = "$original"
+          test "$(sudo stat -c %U "$data/content/site.txt")" = climate-reassemblies
+
+          # Only the newest are kept
+          sudo sed -i 's/^KEEP_BACKUPS=.*/KEEP_BACKUPS=2/' /etc/climate-reassemblies/deploy.conf
+          sleep 1; backup
+          test "$(names | wc -l)" -eq 2
+          sudo test ! -e "$first"
+
+          # Without the content (the disk isn't mounted), fail and keep the backups
+          sudo mv "$data/content" "$data/content.away"
+          if backup; then echo "backed up nothing"; exit 1; fi
+          sudo mv "$data/content.away" "$data/content"
+          test "$(names | wc -l)" -eq 2
+
+      - name: Provision again, managing updates too
+        run: |
+          # Refuses to switch to an empty data folder
+          if sudo env DATA_DIR=/mnt/elsewhere ./deploy/provision.sh; then
+            echo "switched to an empty data folder"; exit 1
+          fi
+          sudo env CONFIGURE_UPDATES=yes UPGRADE_PACKAGES=no ./deploy/provision.sh
+          # Settings from the first run were kept
+          grep -qxF DATA_DIR=/mnt/site-data/site /etc/climate-reassemblies/deploy.conf
+          curl -sf -o /dev/null --resolve "$SITE:80:127.0.0.1" "http://$SITE/"
+
+      - name: Move the data folder
+        run: |
+          sudo systemctl stop php8.3-fpm climate-reassemblies-update.timer
+          sudo rsync -a /mnt/site-data/site/ /mnt/site-data/moved/
+          sudo env DATA_DIR=/mnt/site-data/moved UPGRADE_PACKAGES=no ./deploy/provision.sh
+          sudo systemctl stop climate-reassemblies-update.timer
+          sudo -u deploy climate-reassemblies-update --retry
+          test "$(readlink /srv/climate-reassemblies/current/content)" = /mnt/site-data/moved/content
           curl -sf -o /dev/null --resolve "$SITE:80:127.0.0.1" "http://$SITE/"
 
       - name: Check automatic updates

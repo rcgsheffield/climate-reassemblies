@@ -1,0 +1,9 @@
+# Installed by deploy/provision.sh into /etc/systemd/system/
+[Unit]
+Description=Back up the content of the Climate ReAssemblies site
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/climate-reassemblies-backup
+Nice=10
+IOSchedulingClass=idle

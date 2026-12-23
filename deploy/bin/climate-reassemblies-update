@@ -7,7 +7,7 @@
 #
 # Each commit is tried once. A failed deploy therefore isn't repeated, and a
 # manual rollback stays in place, until there is a newer commit on the branch.
-# To try the same commit again: climate-reassemblies-update --retry
+# To deploy the same commit again: climate-reassemblies-update --retry
 set -euo pipefail
 umask 022
 
@@ -26,7 +26,11 @@ tried_file="$APP_ROOT/.last-tried"
 exec 8> "$APP_ROOT/.update.lock"
 flock -n 8 || { echo "another update is still running"; exit 0; }
 
-[[ "${1:-}" == --retry ]] && rm -f "$tried_file"
+retry=no
+if [[ "${1:-}" == --retry ]]; then
+  retry=yes
+  rm -f "$tried_file"
+fi
 
 if target="$(git ls-remote --exit-code "$REPO_URL" "refs/heads/$BRANCH")"; then
   target="${target%%[[:space:]]*}"
@@ -40,7 +44,7 @@ fi
 
 # Stay quiet when there is nothing to do
 [[ "$target" == "$(cat "$tried_file" 2> /dev/null)" ]] && exit 0
-if [[ "$target" == "$(cat "$APP_ROOT/current/.revision" 2> /dev/null)" ]]; then
+if [[ "$retry" == no && "$target" == "$(cat "$APP_ROOT/current/.revision" 2> /dev/null)" ]]; then
   echo "$target" > "$tried_file"
   exit 0
 fi

@@ -24,9 +24,9 @@ KEEP_RELEASES="${KEEP_RELEASES:-5}"
 cd "$APP_ROOT"
 
 releases_dir="$APP_ROOT/releases"
-shared_dir="$APP_ROOT/shared"
+shared_dir="${DATA_DIR:-$APP_ROOT/shared}"
 current_link="$APP_ROOT/current"
-# Paths written by Kirby, kept in shared/ so they survive deploys
+# Paths written by Kirby, kept in the data folder so they survive deploys
 shared_paths=(content media site/accounts site/cache site/sessions)
 
 log() { echo "[deploy] $*" >&2; }
