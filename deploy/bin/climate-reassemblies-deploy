@@ -20,6 +20,8 @@ source "$CONFIG_FILE"
 : "${SERVER_NAME:?not set in $CONFIG_FILE}"
 : "${PHP_FPM_SERVICE:?not set in $CONFIG_FILE}"
 KEEP_RELEASES="${KEEP_RELEASES:-5}"
+# The caller may be in a directory that this user cannot read
+cd "$APP_ROOT"
 
 releases_dir="$APP_ROOT/releases"
 shared_dir="$APP_ROOT/shared"

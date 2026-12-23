@@ -17,6 +17,8 @@ source "$CONFIG_FILE"
 : "${APP_ROOT:?not set in $CONFIG_FILE}"
 : "${REPO_URL:?not set in $CONFIG_FILE}"
 BRANCH="${DEPLOY_BRANCH:-production}"
+# The caller may be in a directory that this user cannot read
+cd "$APP_ROOT"
 
 repo_dir="$APP_ROOT/repo.git"
 tried_file="$APP_ROOT/.last-tried"
