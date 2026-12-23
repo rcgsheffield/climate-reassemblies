@@ -188,17 +188,6 @@ jobs:
           sudo mv "$data/content.away" "$data/content"
           test "$(names | wc -l)" -eq 2
 
-      - name: Provision again, managing updates too
-        run: |
-          # Refuses to switch to an empty data folder
-          if sudo env DATA_DIR=/srv/elsewhere ./deploy/provision.sh; then
-            echo "switched to an empty data folder"; exit 1
-          fi
-          sudo env CONFIGURE_UPDATES=yes UPGRADE_PACKAGES=no ./deploy/provision.sh
-          # Settings from the first run were kept
-          grep -qxF DATA_DIR=/data/site /etc/climate-reassemblies/deploy.conf
-          curl -sf -o /dev/null --resolve "$SITE:80:127.0.0.1" "http://$SITE/"
-
       - name: Move the data folder
         run: |
           sudo systemctl stop php8.3-fpm climate-reassemblies-update.timer
@@ -207,6 +196,17 @@ jobs:
           sudo systemctl stop climate-reassemblies-update.timer
           sudo -u deploy climate-reassemblies-update --retry
           test "$(readlink /srv/climate-reassemblies/current/content)" = /data/moved/content
+          curl -sf -o /dev/null --resolve "$SITE:80:127.0.0.1" "http://$SITE/"
+
+      - name: Provision again, managing updates too
+        run: |
+          # Refuses to switch to an empty data folder
+          if sudo env DATA_DIR=/srv/elsewhere ./deploy/provision.sh; then
+            echo "switched to an empty data folder"; exit 1
+          fi
+          sudo env CONFIGURE_UPDATES=yes UPGRADE_PACKAGES=no ./deploy/provision.sh
+          # Settings from earlier runs were kept
+          grep -qxF DATA_DIR=/data/moved /etc/climate-reassemblies/deploy.conf
           curl -sf -o /dev/null --resolve "$SITE:80:127.0.0.1" "http://$SITE/"
 
       - name: Check automatic updates
