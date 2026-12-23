@@ -1,23 +1,24 @@
 # Deployment
 
 The site runs on an Ubuntu 24.04 LTS server with nginx and PHP 8.3 (PHP-FPM).
-When CI passes on `main`, GitHub Actions deploys the commit over SSH.
+When CI passes on `main`, the server fetches the commit from GitHub and deploys it.
 
 ## How it works
 
 - **Server setup:** `deploy/provision.sh` installs and configures everything. It can be run again at any time to apply changes.
-- **Deploys:** `.github/workflows/deploy.yml` runs after the CI workflow passes on a push to `main`. It sends a `git archive` of the commit to the server, where `climate-reassemblies-deploy` unpacks it as a new release and switches to it. If the site doesn't respond with HTTP 200 afterwards, the deploy rolls back to the previous release and the workflow fails.
+- **Deploys:** after CI passes on a push to `main`, `.github/workflows/promote.yml` moves the `production` branch to that commit. On the server, `climate-reassemblies-update.timer` checks the branch every 5 minutes. For a new commit it runs `climate-reassemblies-deploy`, which unpacks the commit as a new release and switches to it. If the site doesn't respond with HTTP 200 afterwards, it goes back to the previous release. Each commit is tried once.
+- **No access from GitHub is needed.** The server only makes outbound HTTPS requests to the public repository, so SSH can stay closed to the internet, and there are no deploy keys or secrets to look after.
 - **Content is not deployed.** The Panel on the live site is where content is edited, so `content/` lives on the server and deploys leave it alone. Accounts, thumbnails, cache, sessions and the Kirby licence are kept the same way. `.gitattributes` lists everything left out of releases.
-- **Deploy key:** the key GitHub Actions uses can only run the deploy command (`deploy SHA`, `rollback` or `status`). It can't open a shell.
 - **Automatic updates:** unattended-upgrades installs Ubuntu security and stable updates every night at about 02:00. needrestart restarts services that use updated libraries. If an update needs a reboot, such as a new kernel, the server reboots at 04:00 (`REBOOT_TIME`). PHP comes from Ubuntu, so it gets security updates in the same way.
 - **Other hardening:** the `ufw` firewall allows only SSH, HTTP and HTTPS. fail2ban blocks repeated failed SSH logins. PHP runs as its own user and can write only to the shared folders. nginx serves only `index.php`, `assets/` and `media/`.
-- **Testing:** `.github/workflows/deploy-test.yml` runs the provisioning on a GitHub Ubuntu 24.04 runner whenever `deploy/` changes. It checks what nginx serves and blocks, deploys with the restricted key, and tests rollback.
+- **Testing:** `.github/workflows/deploy-test.yml` runs the provisioning on a GitHub Ubuntu 24.04 runner whenever `deploy/` changes. It checks what nginx serves and blocks, deploys new commits, and tests rollback.
 
 Layout on the server:
 
 ```
 /srv/climate-reassemblies/
   current -> releases/20261218120000-0123456789ab
+  repo.git/       the last fetched commit
   releases/       the last 5 releases (KEEP_RELEASES)
   shared/
     content/      edited in the Panel
@@ -33,19 +34,10 @@ Layout on the server:
 - A VM running Ubuntu 24.04 LTS that you can `sudo` on.
 - A DNS record for the site pointing at the VM.
 - Ports 80 and 443 open to the internet, for visitors and Let's Encrypt.
-- SSH reachable from GitHub Actions. If the VM is only reachable on the campus network or VPN, use a self-hosted runner instead: see [Self-hosted runner](#self-hosted-runner).
+- Outbound HTTPS to `github.com` and the Ubuntu package servers.
+- Backups of the VM, or of `/srv/climate-reassemblies/shared/`: see [Backups](#day-to-day).
 
-### 2. Create a deploy key
-
-On your own computer:
-
-```sh
-ssh-keygen -t ed25519 -N '' -C climate-reassemblies-deploy -f deploy_key
-```
-
-This creates `deploy_key` (the private key, for GitHub) and `deploy_key.pub` (for the server).
-
-### 3. Provision the server
+### 2. Provision the server
 
 On the server, replace the example values and run:
 
@@ -54,11 +46,8 @@ git clone https://github.com/rcgsheffield/climate-reassemblies.git
 cd climate-reassemblies
 sudo SERVER_NAME=climate-reassemblies.example.org \
      LETSENCRYPT_EMAIL=you@example.org \
-     DEPLOY_PUBKEY="$(cat deploy_key.pub)" \
      ./deploy/provision.sh
 ```
-
-You need to copy `deploy_key.pub` to the server first, or paste its contents into `DEPLOY_PUBKEY`.
 
 On the first run the script also copies `content/` from the clone to the server and deploys the checked-out commit. When it finishes, the site is live.
 
@@ -71,28 +60,19 @@ Settings, all optional except `SERVER_NAME` (details are at the top of `provisio
 | `TLS_CERT_FILE`, `TLS_KEY_FILE` | Let's Encrypt's | Use a certificate from elsewhere, such as the university's |
 | `REBOOT_TIME` | `04:00` | When to reboot after updates that need it |
 | `KEEP_RELEASES` | `5` | Releases kept for rolling back |
-| `DEPLOY_PUBKEY` | | Public key to authorise for deploys |
+| `REPO_URL` | This repository | Public repository to deploy from |
+| `DEPLOY_BRANCH` | `production` | Branch to deploy |
 | `CONFIGURE_FIREWALL` | `yes` | `no` to leave `ufw` alone |
 
 The script saves these settings in `/etc/climate-reassemblies/deploy.conf`. To change one, run it again with the new value; the others keep their saved values.
 
-### 4. Configure GitHub
+### 3. Configure GitHub
 
-In the repository's **Settings → Environments**, create an environment called `production`. Under **Deployment branches**, allow only `main`. Then add:
+1. Run **Actions → Promote to production → Run workflow** once. This creates the `production` branch; after that it moves by itself.
+2. In **Settings → Secrets and variables → Actions → Variables**, add `SITE_URL`, e.g. `https://climate-reassemblies.example.org`. The workflow then waits for the site to report each new commit at `/version.txt`, and fails if it doesn't within 15 minutes, so GitHub tells you about a failed deploy.
+3. Recommended: in **Settings → Rules**, stop anyone else from pushing to `production`, because whatever is on it goes live.
 
-| Type | Name | Value |
-|---|---|---|
-| Secret | `DEPLOY_SSH_KEY` | Contents of `deploy_key` (the private key) |
-| Secret | `DEPLOY_KNOWN_HOSTS` | Output of `ssh-keyscan climate-reassemblies.example.org` |
-| Variable | `DEPLOY_HOST` | The server's host name or IP address |
-| Variable | `DEPLOY_PORT` | Only if SSH isn't on port 22 |
-| Variable | `SITE_URL` | Optional: `https://climate-reassemblies.example.org` |
-
-Check that the `ssh-keyscan` output matches the server's keys (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server). Then delete `deploy_key` from your computer.
-
-To test, open **Actions → Deploy → Run workflow** and choose `status`.
-
-### 5. Panel account and licence
+### 4. Panel account and licence
 
 For security, Kirby won't create the first Panel account on a public server. Create the account on your computer instead (see the main README), then copy it to the server:
 
@@ -106,8 +86,11 @@ Once you can log in, add further accounts in the Panel. Register the Kirby licen
 
 ## Day to day
 
-- **Deploying:** merge to `main`. The site updates a minute or two after CI passes. You can follow it under **Actions → Deploy**.
-- **Rolling back:** **Actions → Deploy → Run workflow → rollback**, or on the server run `sudo -u deploy climate-reassemblies-deploy rollback`. Reverting the commit on `main` is the permanent fix.
+- **Deploying:** merge to `main`. The site updates within about 5 minutes of CI passing. Follow it under **Actions → Promote to production**, or on the server with `journalctl -u climate-reassemblies-update`. To check for a new commit straight away, run `sudo systemctl start climate-reassemblies-update`.
+- **Server settings:** changes to `deploy/` (nginx, PHP and the scripts) aren't applied by a deploy. Pull them into the clone on the server and run `sudo ./deploy/provision.sh` again.
+- **Rolling back:** on the server, run `sudo -u deploy climate-reassemblies-deploy rollback`. It stays rolled back until there is a newer commit on `production`. Reverting the commit on `main` is the permanent fix.
+- **Trying a failed commit again:** `sudo -u deploy climate-reassemblies-update --retry`.
+- **Pausing deploys:** `sudo systemctl stop climate-reassemblies-update.timer`, and `start` to resume. A reboot also resumes them.
 - **Content in Git:** the live content diverges from `content/` in the repository as people edit it in the Panel. To copy it back (for example, to commit it as a snapshot or to work on it locally), run:
 
   ```sh
@@ -118,7 +101,3 @@ Once you can log in, add further accounts in the Panel. Register the Kirby licen
 - **Backups:** back up `/srv/climate-reassemblies/shared/`, which holds the content and accounts. Everything else can be rebuilt from Git and `provision.sh`.
 - **Updates:** see `/var/log/unattended-upgrades/` for what was installed and `/var/run/reboot-required` for a pending reboot. Kirby updates arrive as pull requests (see `.github/workflows/kirby-update.yml`).
 - **Logs:** `/var/log/nginx/` and `journalctl -u php8.3-fpm`.
-
-## Self-hosted runner
-
-If GitHub can't reach the server over SSH, [install a self-hosted runner](https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/adding-self-hosted-runners) on the server, or on another machine that can reach it. Run the runner as its own unprivileged user, not as `deploy`. Then set the `production` environment's variable `DEPLOY_RUNNER` to `self-hosted`, and `DEPLOY_HOST` to `localhost` (or the server's internal address). The workflow is otherwise the same, and the runner only needs outbound internet access.

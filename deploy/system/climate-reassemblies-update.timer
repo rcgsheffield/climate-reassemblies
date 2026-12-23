@@ -1,0 +1,11 @@
+# Installed by deploy/provision.sh into /etc/systemd/system/
+[Unit]
+Description=Check for new commits of the Climate ReAssemblies site
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+RandomizedDelaySec=30s
+
+[Install]
+WantedBy=timers.target

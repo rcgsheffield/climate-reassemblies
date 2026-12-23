@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Deploy the `production` branch if it has a commit that hasn't been tried yet.
+#
+# Installed by deploy/provision.sh as /usr/local/bin/climate-reassemblies-update
+# and run as the deploy user by climate-reassemblies-update.timer. It only makes
+# outbound HTTPS requests to GitHub, so the server needs no inbound access.
+#
+# Each commit is tried once. A failed deploy therefore isn't repeated, and a
+# manual rollback stays in place, until there is a newer commit on the branch.
+# To try the same commit again: climate-reassemblies-update --retry
+set -euo pipefail
+umask 022
+
+CONFIG_FILE=/etc/climate-reassemblies/deploy.conf
+# shellcheck source=/dev/null
+source "$CONFIG_FILE"
+: "${APP_ROOT:?not set in $CONFIG_FILE}"
+: "${REPO_URL:?not set in $CONFIG_FILE}"
+BRANCH="${DEPLOY_BRANCH:-production}"
+
+repo_dir="$APP_ROOT/repo.git"
+tried_file="$APP_ROOT/.last-tried"
+
+exec 8> "$APP_ROOT/.update.lock"
+flock -n 8 || { echo "another update is still running"; exit 0; }
+
+[[ "${1:-}" == --retry ]] && rm -f "$tried_file"
+
+if target="$(git ls-remote --exit-code "$REPO_URL" "refs/heads/$BRANCH")"; then
+  target="${target%%[[:space:]]*}"
+elif [[ $? -eq 2 ]]; then
+  echo "$REPO_URL has no $BRANCH branch yet"
+  exit 0
+else
+  echo "could not reach $REPO_URL" >&2
+  exit 1
+fi
+
+# Stay quiet when there is nothing to do
+[[ "$target" == "$(cat "$tried_file" 2> /dev/null)" ]] && exit 0
+if [[ "$target" == "$(cat "$APP_ROOT/current/.revision" 2> /dev/null)" ]]; then
+  echo "$target" > "$tried_file"
+  exit 0
+fi
+
+echo "deploying $target from $BRANCH"
+[[ -d "$repo_dir" ]] || git init -q --bare "$repo_dir"
+git -C "$repo_dir" fetch -q --depth 1 "$REPO_URL" "+refs/heads/$BRANCH:refs/heads/$BRANCH"
+# The branch may have moved since ls-remote
+target="$(git -C "$repo_dir" rev-parse "refs/heads/$BRANCH")"
+
+# Recorded only once the download has worked, so a network error is retried
+echo "$target" > "$tried_file"
+# .gitattributes leaves content/, deploy/ and docs out of the archive
+git -C "$repo_dir" archive --format=tar.gz "$target" \
+  | /usr/local/bin/climate-reassemblies-deploy deploy "$target"
