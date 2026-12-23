@@ -104,8 +104,10 @@ done
 [[ -z "$saved_data" || "$saved_data" == "$DATA_DIR" || -d "$DATA_DIR/content" ]] \
   || die "DATA_DIR was $saved_data: copy it to $DATA_DIR first (see deploy/README.md)"
 PRIMARY_HOST="${SERVER_NAME%% *}"
-TLS_CERT_FILE="${env_cert:-${TLS_CERT_FILE:-/etc/letsencrypt/live/$PRIMARY_HOST/fullchain.pem}}"
-TLS_KEY_FILE="${env_key:-${TLS_KEY_FILE:-/etc/letsencrypt/live/$PRIMARY_HOST/privkey.pem}}"
+own_cert="${env_cert:-${TLS_CERT_FILE:-}}"
+own_key="${env_key:-${TLS_KEY_FILE:-}}"
+TLS_CERT_FILE="${own_cert:-/etc/letsencrypt/live/$PRIMARY_HOST/fullchain.pem}"
+TLS_KEY_FILE="${own_key:-/etc/letsencrypt/live/$PRIMARY_HOST/privkey.pem}"
 
 export DEBIAN_FRONTEND=noninteractive
 export NEEDRESTART_MODE=a
@@ -134,8 +136,9 @@ install -d -m 755 "$CONFIG_DIR"
   echo "# Written by deploy/provision.sh. Edit, then run it again to apply."
   printf 'SERVER_NAME=%q\n' "$SERVER_NAME"
   printf 'LETSENCRYPT_EMAIL=%q\n' "$LETSENCRYPT_EMAIL"
-  printf 'TLS_CERT_FILE=%q\n' "$TLS_CERT_FILE"
-  printf 'TLS_KEY_FILE=%q\n' "$TLS_KEY_FILE"
+  # Empty for Let's Encrypt, whose path depends on SERVER_NAME
+  printf 'TLS_CERT_FILE=%q\n' "$own_cert"
+  printf 'TLS_KEY_FILE=%q\n' "$own_key"
   printf 'REBOOT_TIME=%q\n' "$REBOOT_TIME"
   printf 'KEEP_RELEASES=%q\n' "$KEEP_RELEASES"
   printf 'REPO_URL=%q\n' "$REPO_URL"

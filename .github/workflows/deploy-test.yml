@@ -198,6 +198,24 @@ jobs:
           test "$(readlink /srv/climate-reassemblies/current/content)" = /data/moved/content
           curl -sf -o /dev/null --resolve "$SITE:80:127.0.0.1" "http://$SITE/"
 
+      - name: Change the host name
+        run: |
+          # Stands in for a Let's Encrypt certificate for the first host name
+          cert="/etc/letsencrypt/live/$SITE"
+          sudo mkdir -p "$cert"
+          sudo openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$SITE" \
+            -keyout "$cert/privkey.pem" -out "$cert/fullchain.pem" 2> /dev/null
+          provision() { sudo env UPGRADE_PACKAGES=no "$@" ./deploy/provision.sh; }
+          site=/etc/nginx/sites-available/climate-reassemblies
+          provision
+          grep -F "$cert/fullchain.pem" "$site"
+          curl -skf -o /dev/null --resolve "$SITE:443:127.0.0.1" "https://$SITE/"
+          # The old name's certificate must not be used for the new name
+          provision SERVER_NAME="new.$SITE $SITE"
+          if grep -F "$cert" "$site"; then echo "kept the old certificate"; exit 1; fi
+          grep -F "server_name new.$SITE $SITE;" "$site"
+          curl -sf -o /dev/null --resolve "$SITE:80:127.0.0.1" "http://$SITE/"
+
       - name: Provision again, managing updates too
         run: |
           # Refuses to switch to an empty data folder

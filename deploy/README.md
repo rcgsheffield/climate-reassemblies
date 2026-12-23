@@ -110,6 +110,12 @@ Replace `DATA_DIR` with the folder you set up above. Once you can log in, add fu
 - **Updates:** Kirby updates arrive as pull requests (see `.github/workflows/kirby-update.yml`).
 - **Logs:** `/var/log/nginx/` and `journalctl -u php8.3-fpm`.
 
+## Changing the host name
+
+Run `provision.sh` again with the new name first in `SERVER_NAME`, for example `sudo SERVER_NAME="www.example.org old.example.org" ./deploy/provision.sh`. If `LETSENCRYPT_EMAIL` is set, this also gets a certificate for all the names, so they must already point at the server. Then update the `SITE_URL` variable on GitHub.
+
+If the server isn't open to the internet yet, leave `LETSENCRYPT_EMAIL` and `SITE_URL` out to begin with. The site is served over HTTP and deploys work as normal. Run the script again with `LETSENCRYPT_EMAIL` once ports 80 and 443 are open, and before logging in to the Panel.
+
 ## Backups
 
 Each folder in `BACKUP_DIR` is a complete copy, named by date and time (UTC). Unchanged files are shared between backups, so keeping 14 takes little more space than one. Only root can read them, because they include Panel accounts.
