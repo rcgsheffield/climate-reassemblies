@@ -1,0 +1,11 @@
+# Files left out of `git archive`, which builds the releases deployed to the
+# server (see deploy/README.md). Content is managed on the server through the
+# Panel, so deploys never overwrite it.
+/.editorconfig export-ignore
+/.gitattributes export-ignore
+/.github export-ignore
+/.gitignore export-ignore
+/.htaccess export-ignore
+/README.md export-ignore
+/content export-ignore
+/deploy export-ignore

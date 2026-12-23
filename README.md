@@ -56,7 +56,6 @@ A visitor's collection is saved in their browser's `localStorage`. No account or
 
 ## Deployment
 
-- Serve the project root with PHP. The included `.htaccess` is for Apache with `mod_rewrite`; other servers need equivalent rules, including blocking direct access to `content/`, `site/` and `kirby/`.
-- Make `content/`, `media/`, `site/accounts/`, `site/cache/` and `site/sessions/` writable by the web server.
-- Kirby requires a [paid license](https://getkirby.com/buy) for public sites. The license file is not committed.
-- To create the first Panel account on a live server, see Kirby's [installation guide](https://getkirby.com/docs/guide/quickstart).
+The live site runs on Ubuntu 24.04 with nginx and PHP-FPM. Commits to `main` that pass CI are deployed automatically, and the server installs security updates by itself. Content is edited in the live site's Panel and isn't overwritten by deploys. See [deploy/README.md](deploy/README.md) for how this works and how to set up a server.
+
+Kirby requires a [paid license](https://getkirby.com/buy) for public sites. The license file is not committed.
