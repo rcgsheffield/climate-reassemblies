@@ -1,0 +1,93 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using the metadata from this file."
+type: software
+title: "Climate ReAssemblies"
+abstract: "An interactive website for Climate ReAssemblies, a research project that re-stages citizens' climate assemblies with young people in Sheffield, UK and Tübingen, Germany. Visitors browse stories, tools and resources from climate assemblies, collect the items that interest them, and reassemble them."
+authors:
+  - family-names: Polenta
+    given-names: Giulia
+    alias: Polentz
+    website: "https://github.com/Polentz"
+  - family-names: Heffer
+    given-names: Joe
+    orcid: "https://orcid.org/0000-0001-8733-1117"
+    affiliation: "The University of Sheffield"
+  - family-names: Mason
+    given-names: Ashley
+    orcid: "https://orcid.org/0000-0001-9698-3336"
+    affiliation: "The University of Sheffield"
+  - family-names: Dobrowolska
+    given-names: Lena
+    affiliation: "The University of Sheffield"
+  - family-names: Tyszczuk
+    given-names: Renata
+    affiliation: "The University of Sheffield"
+  - family-names: Flemmer
+    given-names: Riccarda
+    affiliation: "University of Tübingen"
+  - family-names: Carrick
+    given-names: Jayne
+    affiliation: "The University of Sheffield"
+  - family-names: Gresz
+    given-names: Verena
+    affiliation: "University of Tübingen"
+repository-code: "https://github.com/rcgsheffield/climate-reassemblies"
+keywords:
+  - climate assemblies
+  - climate change
+  - deliberative democracy
+  - participatory methods
+references:
+  - type: software
+    title: "Climate Assemblies Lexicon"
+    authors:
+      - family-names: Baule
+        given-names: Paul
+        alias: PaulBaule
+        website: "https://github.com/PaulBaule"
+      - family-names: Heffer
+        given-names: Joe
+        orcid: "https://orcid.org/0000-0001-8733-1117"
+        affiliation: "The University of Sheffield"
+      - family-names: Mason
+        given-names: Ashley
+        orcid: "https://orcid.org/0000-0001-9698-3336"
+        affiliation: "The University of Sheffield"
+      - family-names: Dobrowolska
+        given-names: Lena
+        affiliation: "The University of Sheffield"
+    url: "https://climatereassemblieslexicon.sheffield.ac.uk/"
+    repository-code: "https://github.com/rcgsheffield/climate-assemblies-lexicon"
+  - type: article
+    title: "Climate ReAssemblies: Innovating Community Engagement With Climate Policy Through Creative Participatory Methods"
+    authors:
+      - family-names: Mason
+        given-names: Ashley
+        orcid: "https://orcid.org/0000-0001-9698-3336"
+        affiliation: "The University of Sheffield"
+      - family-names: Tyszczuk
+        given-names: Renata
+        affiliation: "The University of Sheffield"
+      - family-names: Dobrowolska
+        given-names: Lena
+        affiliation: "The University of Sheffield"
+      - family-names: Carrick
+        given-names: Jayne
+        affiliation: "The University of Sheffield"
+      - family-names: Akbil
+        given-names: Emre
+        affiliation: "The University of Sheffield"
+      - family-names: Wood
+        given-names: Matthew
+        affiliation: "The University of Sheffield"
+    journal: "Journal of Participatory Research Methods"
+    volume: 7
+    issue: 4
+    year: 2026
+    date-published: 2026-07-27
+    publisher:
+      name: "Specialty Publications"
+    issn: "2688-0261"
+    doi: "10.35844/001c.163539"
+    url: "https://doi.org/10.35844/001c.163539"
+    license: CC-BY-4.0
