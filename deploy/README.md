@@ -79,7 +79,19 @@ The script saves these settings in `/etc/climate-reassemblies/deploy.conf`. To c
 
 1. Run **Actions → Promote to production → Run workflow** once. This creates the `production` branch; after that it moves by itself.
 2. In **Settings → Secrets and variables → Actions → Variables**, add `SITE_URL`, e.g. `https://climate-reassemblies.example.org`. The workflow then waits for the site to report each new commit at `/version.txt`, and fails if it doesn't within 15 minutes, so GitHub tells you about a failed deploy.
-3. Recommended: in **Settings → Rules**, stop anyone else from pushing to `production`, because whatever is on it goes live.
+3. Stop anyone else from pushing to `production`: see below.
+
+#### Protecting the production branch
+
+Whatever is on `production` goes live, so only `promote.yml` should be able to update it. A ruleset can't name a workflow, so the workflow pushes with a deploy key that only jobs run from `main` can read.
+
+1. Make a key pair: `ssh-keygen -t ed25519 -N "" -C promote -f promote_key`
+2. **Settings → Deploy keys → Add deploy key:** paste `promote_key.pub` and tick **Allow write access**.
+3. **Settings → Environments → production** (create it if it isn't there): under **Deployment branches and tags**, choose **Selected branches and tags** and add `main`. Then add an environment secret called `PROMOTE_DEPLOY_KEY` with the contents of `promote_key`. Don't add it as a repository secret, because workflows on any branch could read that.
+4. **Settings → Rules → Rulesets → New branch ruleset:** set it to **Active**, target `production`, add **Deploy keys** to the bypass list, and tick **Restrict updates**, **Restrict deletions** and **Block force pushes**.
+5. Delete both key files, then run **Actions → Promote to production** to check that it still works.
+
+The bypass covers every deploy key on the repository, so don't add others with write access. `main` should have its own ruleset that requires a pull request and the CI checks.
 
 ### 4. Panel account and licence
 

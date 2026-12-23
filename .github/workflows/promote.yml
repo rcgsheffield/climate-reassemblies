@@ -7,6 +7,10 @@ name: Promote to production
 # If the repository variable SITE_URL is set, e.g. https://example.org, the
 # workflow then waits for the site to report the new commit and fails if it doesn't.
 
+# The push uses the deploy key in the `production` environment's secret
+# PROMOTE_DEPLOY_KEY, so that a ruleset can stop everyone else from updating the
+# branch (see deploy/README.md). Without that secret it uses the workflow's token.
+
 on:
   workflow_run:
     workflows: [CI]
@@ -29,6 +33,7 @@ jobs:
       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    environment: production
     env:
       SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
       SITE_URL: ${{ vars.SITE_URL }}
@@ -37,6 +42,7 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+          ssh-key: ${{ secrets.PROMOTE_DEPLOY_KEY }}
 
       - name: Move the production branch
         id: move
