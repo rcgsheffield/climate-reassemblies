@@ -1,8 +1,8 @@
 name: Deploy test
 
 # Provisions this runner (Ubuntu 24.04, like the server) with deploy/provision.sh,
-# then deploys over SSH with a restricted key, checks what nginx serves and
-# blocks, rolls back, and runs the provisioning again to check it is repeatable.
+# checks what nginx serves and blocks, deploys new commits from a local Git
+# repository, rolls back, and provisions again to check that is repeatable.
 
 on:
   pull_request:
@@ -30,17 +30,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Start an SSH server
+      - name: Create a repository to deploy from
         run: |
-          sudo apt-get install -yq openssh-server
-          sudo systemctl start ssh
-          ssh-keygen -q -t ed25519 -N '' -f "$RUNNER_TEMP/deploy_key"
-          ssh-keyscan -H localhost > "$RUNNER_TEMP/known_hosts" 2> /dev/null
+          # Stands in for GitHub, with no production branch to begin with
+          git clone -q --bare . "$RUNNER_TEMP/origin.git"
+          sudo mv "$RUNNER_TEMP/origin.git" /srv/origin.git
+          git -C /srv/origin.git for-each-ref --format='%(refname)' refs/heads \
+            | xargs -r -n1 git -C /srv/origin.git update-ref -d
+          sudo git config --system --add safe.directory /srv/origin.git
 
       - name: Provision
         run: |
           sudo env SERVER_NAME="$SITE www.$SITE" CONFIGURE_FIREWALL=no UPGRADE_PACKAGES=no \
-            DEPLOY_PUBKEY="$(cat "$RUNNER_TEMP/deploy_key.pub")" \
+            REPO_URL=file:///srv/origin.git \
             ./deploy/provision.sh
 
       - name: Check what nginx serves
@@ -56,6 +58,7 @@ jobs:
           panel="$(curl -sL -o /dev/null -w '%{http_code}' --resolve "$SITE:80:127.0.0.1" "http://$SITE/panel")"
           if [[ "$panel" == 200 ]]; then echo "ok   /panel (after redirects) 200"; else echo "FAIL /panel $panel"; fail=1; fi
           expect /assets/css/style.css 200
+          expect /version.txt 200
           expect /no-such-page 404
           # Blocked
           expect /content/site.txt 404
@@ -72,33 +75,58 @@ jobs:
             | grep -oE '/media/[^"'"'"' ]+\.webp' | head -n1)"
           expect "$thumb" 200
           expect "$thumb" 200
+          headers() { curl -s -o /dev/null -D - --resolve "$SITE:80:127.0.0.1" "http://$SITE$1"; }
+          # Assets keep their URL between releases; thumbnails don't
+          headers /assets/css/style.css | grep -i '^cache-control: no-cache' || fail=1
+          headers /assets/css/style.css | grep -i '^x-content-type-options: nosniff' || fail=1
+          headers "$thumb" | grep -i '^cache-control: max-age=2592000' || fail=1
           exit "$fail"
 
-      - name: Deploy over SSH with the restricted key
+      - name: Deploy from the production branch
         run: |
-          ssh_opts=(-i "$RUNNER_TEMP/deploy_key" -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" -o BatchMode=yes)
-          # shellcheck disable=SC2029 # the SHA is meant to expand here
-          git archive --format=tar.gz HEAD | ssh "${ssh_opts[@]}" deploy@localhost "deploy $(git rev-parse HEAD)"
-          ssh "${ssh_opts[@]}" deploy@localhost status < /dev/null | tee "$RUNNER_TEMP/status"
-          test "$(wc -l < "$RUNNER_TEMP/status")" -eq 2
-          # Anything else is refused
-          if ssh "${ssh_opts[@]}" deploy@localhost id < /dev/null; then echo "the key ran another command"; exit 1; fi
-          if ssh "${ssh_opts[@]}" deploy@localhost "deploy not-a-sha" < /dev/null; then echo "accepted a bad SHA"; exit 1; fi
-          # Roll back to the first release
-          ssh "${ssh_opts[@]}" deploy@localhost rollback < /dev/null
-          ssh "${ssh_opts[@]}" deploy@localhost status < /dev/null | head -n1 | grep -q '^\*'
+          update() { sudo systemctl start climate-reassemblies-update.service; }
+          live() { curl -sf --resolve "$SITE:80:127.0.0.1" "http://$SITE/version.txt"; }
+          is_live() { test "$(live)" = "$1" || { echo "live: $(live), expected $1"; exit 1; }; }
+          # Commit the working tree and push it to the production branch
+          commit() {
+            git add -A
+            git -c user.name=test -c user.email=test@example.org commit -q --allow-empty -m "$1"
+            git push -q /srv/origin.git HEAD:refs/heads/production
+          }
+          first="$(git rev-parse HEAD)"
 
-      - name: A failing release is rolled back
-        run: |
-          before="$(readlink /srv/climate-reassemblies/current)"
-          dir="$(mktemp -d)"
-          git archive HEAD | tar -x -C "$dir"
-          echo '<?php http_response_code(500);' > "$dir/index.php"
-          if tar -czf - -C "$dir" . | sudo -u deploy /usr/local/bin/climate-reassemblies-deploy deploy "$(printf 'f%.0s' {1..40})"; then
-            echo "a broken release was deployed"; exit 1
-          fi
-          test "$(readlink /srv/climate-reassemblies/current)" = "$before"
-          curl -sf -o /dev/null --resolve "$SITE:80:127.0.0.1" "http://$SITE/"
+          systemctl is-enabled climate-reassemblies-update.timer
+          sudo systemctl stop climate-reassemblies-update.timer # started by hand below
+          update # no production branch: nothing to do
+          is_live "$first"
+
+          commit "A new release"; second="$(git rev-parse HEAD)"
+          update
+          is_live "$second"
+          test ! -e /srv/climate-reassemblies/current/deploy
+          test -L /srv/climate-reassemblies/current/content
+
+          # A rollback stays in place until there is a newer commit
+          sudo -u deploy climate-reassemblies-deploy rollback
+          is_live "$first"
+          update
+          is_live "$first"
+          sudo -u deploy climate-reassemblies-update --retry
+          is_live "$second"
+
+          # A broken commit is rolled back, and not tried again
+          echo '<?php http_response_code(500);' > index.php
+          commit "A broken release"
+          if update; then echo "a broken commit was deployed"; exit 1; fi
+          is_live "$second"
+          update
+          is_live "$second"
+
+          git checkout -q "$second" -- index.php
+          commit "A fix"; fixed="$(git rev-parse HEAD)"
+          update
+          is_live "$fixed"
+          git checkout -q "$first"
 
       - name: Provision again
         run: |
@@ -131,4 +159,5 @@ jobs:
         run: |
           sudo tail -n 50 /var/log/nginx/error.log || true
           sudo journalctl -u php8.3-fpm --no-pager -n 50 || true
+          sudo journalctl -u climate-reassemblies-update --no-pager -n 100 || true
           sudo ls -la /srv/climate-reassemblies /srv/climate-reassemblies/current/ || true

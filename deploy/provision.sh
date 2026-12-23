@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # Set up an Ubuntu 24.04 LTS server to host the Climate ReAssemblies site
-# with nginx and PHP-FPM, deployed by GitHub Actions. See deploy/README.md.
+# with nginx and PHP-FPM, deploying itself from GitHub. See deploy/README.md.
 #
 # Run as root from a clone of the repository; safe to run again:
 #
-#   sudo SERVER_NAME=example.org LETSENCRYPT_EMAIL=you@example.org \
-#        DEPLOY_PUBKEY="ssh-ed25519 AAAA... github-actions" ./deploy/provision.sh
+#   sudo SERVER_NAME=example.org LETSENCRYPT_EMAIL=you@example.org ./deploy/provision.sh
 #
 # Settings (environment variables). Those marked * are saved in
 # /etc/climate-reassemblies/deploy.conf and reused when the script runs again.
@@ -17,8 +16,9 @@
 #   TLS_KEY_FILE*       Default: Let's Encrypt's files for the first host name.
 #   REBOOT_TIME*        When to reboot after updates that need it. Default 04:00.
 #   KEEP_RELEASES*      Releases to keep for rolling back. Default 5.
-#   DEPLOY_PUBKEY       Public SSH key that GitHub Actions deploys with. It can
-#                       only run the deploy command.
+#   REPO_URL*           Public Git repository to deploy from.
+#                       Default https://github.com/rcgsheffield/climate-reassemblies.git
+#   DEPLOY_BRANCH*      Branch to deploy. Default production.
 #   CONFIGURE_FIREWALL  "no" to leave the firewall alone. Default "yes".
 #   UPGRADE_PACKAGES    "no" to skip upgrading installed packages. Default "yes".
 set -euo pipefail
@@ -53,6 +53,8 @@ env_cert="${TLS_CERT_FILE:-}"
 env_key="${TLS_KEY_FILE:-}"
 env_reboot="${REBOOT_TIME:-}"
 env_keep="${KEEP_RELEASES:-}"
+env_repo="${REPO_URL:-}"
+env_branch="${DEPLOY_BRANCH:-}"
 if [[ -f "$CONFIG_FILE" ]]; then
   # shellcheck source=/dev/null
   source "$CONFIG_FILE"
@@ -63,7 +65,8 @@ REBOOT_TIME="${env_reboot:-${REBOOT_TIME:-04:00}}"
 KEEP_RELEASES="${env_keep:-${KEEP_RELEASES:-5}}"
 CONFIGURE_FIREWALL="${CONFIGURE_FIREWALL:-yes}"
 UPGRADE_PACKAGES="${UPGRADE_PACKAGES:-yes}"
-DEPLOY_PUBKEY="${DEPLOY_PUBKEY:-}"
+REPO_URL="${env_repo:-${REPO_URL:-https://github.com/rcgsheffield/climate-reassemblies.git}}"
+DEPLOY_BRANCH="${env_branch:-${DEPLOY_BRANCH:-production}}"
 
 [[ -n "$SERVER_NAME" ]] || die "set SERVER_NAME to the site's host name"
 [[ "$SERVER_NAME" =~ ^[A-Za-z0-9.\ -]+$ ]] || die "SERVER_NAME has unexpected characters"
@@ -103,6 +106,8 @@ install -d -m 755 "$CONFIG_DIR"
   printf 'TLS_KEY_FILE=%q\n' "$TLS_KEY_FILE"
   printf 'REBOOT_TIME=%q\n' "$REBOOT_TIME"
   printf 'KEEP_RELEASES=%q\n' "$KEEP_RELEASES"
+  printf 'REPO_URL=%q\n' "$REPO_URL"
+  printf 'DEPLOY_BRANCH=%q\n' "$DEPLOY_BRANCH"
   printf 'APP_ROOT=%q\n' "$APP_ROOT"
   printf 'PHP_FPM_SERVICE=%q\n' "$PHP_FPM_SERVICE"
 } > "$CONFIG_FILE.tmp"
@@ -132,10 +137,8 @@ if ! id "$PHP_USER" &> /dev/null; then
     --shell /usr/sbin/nologin "$PHP_USER"
 fi
 if ! id "$DEPLOY_USER" &> /dev/null; then
-  useradd --system --user-group --create-home --shell /bin/bash "$DEPLOY_USER"
+  useradd --system --user-group --create-home --shell /usr/sbin/nologin "$DEPLOY_USER"
 fi
-# No password, but not locked, so SSH key logins work
-usermod -p '*' "$DEPLOY_USER"
 
 log "Creating $APP_ROOT"
 install -d -o "$DEPLOY_USER" -g "$DEPLOY_USER" -m 755 "$APP_ROOT" "$APP_ROOT/releases"
@@ -209,7 +212,7 @@ EOF
 }
 
 log "Configuring nginx"
-sed "s|@APP_ROOT@|$APP_ROOT|" "$TEMPLATES/nginx/$APP.conf" > "/etc/nginx/snippets/$APP.conf"
+sed "s|@APP_ROOT@|$APP_ROOT|g" "$TEMPLATES/nginx/$APP.conf" > "/etc/nginx/snippets/$APP.conf"
 rm -f /etc/nginx/sites-enabled/default
 systemctl enable --now nginx
 write_nginx_site
@@ -225,23 +228,13 @@ if [[ -n "$LETSENCRYPT_EMAIL" && ! -f "$TLS_CERT_FILE" ]]; then
   write_nginx_site
 fi
 
-log "Installing the deploy command"
-install -m 755 "$TEMPLATES/bin/$APP-deploy" "/usr/local/bin/$APP-deploy"
+log "Installing the deploy commands"
+install -m 755 "$TEMPLATES/bin/$APP-deploy" "$TEMPLATES/bin/$APP-update" /usr/local/bin/
 sudoers="/etc/sudoers.d/$APP-deploy"
 echo "$DEPLOY_USER ALL=(root) NOPASSWD: /usr/bin/systemctl reload $PHP_FPM_SERVICE" > "$sudoers.tmp"
 chmod 440 "$sudoers.tmp"
 visudo -cqf "$sudoers.tmp"
 mv "$sudoers.tmp" "$sudoers"
-
-if [[ -n "$DEPLOY_PUBKEY" ]]; then
-  ssh_dir="/home/$DEPLOY_USER/.ssh"
-  install -d -o "$DEPLOY_USER" -g "$DEPLOY_USER" -m 700 "$ssh_dir"
-  touch "$ssh_dir/authorized_keys"
-  key_line="restrict,command=\"/usr/local/bin/$APP-deploy\" $DEPLOY_PUBKEY"
-  grep -qxF "$key_line" "$ssh_dir/authorized_keys" || echo "$key_line" >> "$ssh_dir/authorized_keys"
-  chown "$DEPLOY_USER:$DEPLOY_USER" "$ssh_dir/authorized_keys"
-  chmod 600 "$ssh_dir/authorized_keys"
-fi
 
 if [[ "$CONFIGURE_FIREWALL" == yes ]]; then
   log "Configuring the firewall"
@@ -261,6 +254,12 @@ if [[ ! -L "$APP_ROOT/current" ]]; then
   "${git_repo[@]}" archive --format=tar.gz HEAD \
     | sudo -u "$DEPLOY_USER" "/usr/local/bin/$APP-deploy" deploy "$("${git_repo[@]}" rev-parse HEAD)"
 fi
+
+log "Turning on automatic deployment"
+install -m 644 "$TEMPLATES/system/$APP-update.service" "$TEMPLATES/system/$APP-update.timer" \
+  /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now "$APP-update.timer"
 
 log "Done"
 if [[ -f "$TLS_CERT_FILE" ]]; then

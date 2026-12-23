@@ -1,0 +1,62 @@
+name: Promote to production
+
+# Fast-forwards the `production` branch to a commit on `main` after CI passes on
+# it, or on demand. The server checks that branch every few minutes and deploys
+# it (see deploy/README.md), so GitHub needs no access to the server.
+#
+# If the repository variable SITE_URL is set, e.g. https://example.org, the
+# workflow then waits for the site to report the new commit and fails if it doesn't.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: promote-production
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    # Only commits pushed to main that passed CI, or a manual run from main
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      SITE_URL: ${{ vars.SITE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Move the production branch
+        id: move
+        run: |
+          main="$(git rev-parse origin/main)"
+          if [[ "$main" != "$SHA" ]]; then
+            echo "main is now at $main: its own CI run will promote it"
+            exit 0
+          fi
+          # Fast-forward only: rejected if production has commits that aren't on main
+          git push origin "$SHA:refs/heads/production"
+          echo "promoted=true" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for the server to deploy it
+        if: steps.move.outputs.promoted == 'true' && env.SITE_URL != ''
+        run: |
+          for _ in $(seq 30); do
+            live="$(curl -fsS --max-time 20 "${SITE_URL%/}/version.txt" || true)"
+            if [[ "$live" == "$SHA" ]]; then echo "$SITE_URL is running $SHA"; exit 0; fi
+            sleep 30
+          done
+          echo "::error::$SITE_URL reports '${live:-nothing}' after 15 minutes, expected $SHA. On the server, see: journalctl -u climate-reassemblies-update"
+          exit 1

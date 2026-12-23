@@ -1,0 +1,11 @@
+# Installed by deploy/provision.sh into /etc/systemd/system/
+[Unit]
+Description=Deploy new commits of the Climate ReAssemblies site
+After=network-online.target nginx.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=deploy
+ExecStart=/usr/local/bin/climate-reassemblies-update
+TimeoutStartSec=15min
